@@ -1,0 +1,42 @@
+name: Deploy Betgram server
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - betgram-cloudflare.zip
+      - .github/workflows/deploy-server.yml
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip the server
+        run: |
+          unzip -q betgram-cloudflare.zip -d server
+          DIR=$(dirname "$(find server -name wrangler.jsonc | head -1)")
+          echo "SERVER_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Server folder: $DIR"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run the server tests
+        working-directory: ${{ env.SERVER_DIR }}
+        run: node test/run.mjs
+
+      - name: Deploy to Cloudflare
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: ${{ env.SERVER_DIR }}
+          secrets: |
+            TOKEN_SECRET
+        env:
+          TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
