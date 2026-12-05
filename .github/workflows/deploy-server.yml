@@ -12,13 +12,15 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     env:
       TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - name: Check the three secrets exist
-        shell: bash
         run: |
           missing=0
           for name in TOKEN_SECRET CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
@@ -46,11 +48,40 @@ jobs:
         working-directory: ${{ env.SERVER_DIR }}
         run: node test/run.mjs
 
+      - name: Check the Cloudflare login and workers.dev address
+        run: |
+          resp=$(curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" || true)
+          sub=$(echo "$resp" | jq -r '.result.subdomain // empty' 2>/dev/null || true)
+          if [ -n "$sub" ]; then
+            echo "Your workers.dev name is: $sub"
+          else
+            echo "::warning::Could not confirm a workers.dev name. Cloudflare said: $(echo "$resp" | jq -c '.errors' 2>/dev/null || echo "$resp"). If the deploy fails, open Workers & Pages in the Cloudflare dashboard once and choose a name, or check the API token and account ID."
+          fi
+
+      # Deploy first: this creates the Worker. Secrets can only be added to a Worker that already exists.
       - name: Deploy to Cloudflare
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: ${{ env.SERVER_DIR }}
-          secrets: |
-            TOKEN_SECRET
+        working-directory: ${{ env.SERVER_DIR }}
+        run: |
+          npx --yes wrangler@4 deploy 2>&1 | tee deploy.log
+          URL=$(grep -oE 'https://[A-Za-z0-9._-]+\.workers\.dev' deploy.log | head -1 || true)
+          echo "WORKER_URL=$URL" >> "$GITHUB_ENV"
+
+      - name: Add the TOKEN_SECRET to the Worker
+        working-directory: ${{ env.SERVER_DIR }}
+        run: printf '%s' "$TOKEN_SECRET" | npx --yes wrangler@4 secret put TOKEN_SECRET
+
+      - name: Check the server answers
+        run: |
+          if [ -z "$WORKER_URL" ]; then echo "::warning::No workers.dev address found in the deploy log."; exit 0; fi
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS "$WORKER_URL/health"; then
+              echo
+              echo "Server is up. Type this into the Betgram app's Server address box: $WORKER_URL"
+              echo "### Betgram server is live" >> "$GITHUB_STEP_SUMMARY"
+              echo "Type this into the app's **Server address** box: \`$WORKER_URL\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::The server did not answer at $WORKER_URL/health"
+          exit 1
