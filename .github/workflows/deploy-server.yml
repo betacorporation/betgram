@@ -19,6 +19,9 @@ jobs:
       TOKEN_SECRET: ${{ secrets.TOKEN_SECRET }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      MAIL_FROM: ${{ secrets.MAIL_FROM }}
     steps:
       - name: Check the three secrets exist
         run: |
@@ -69,6 +72,13 @@ jobs:
       - name: Add the TOKEN_SECRET to the Worker
         working-directory: ${{ env.SERVER_DIR }}
         run: printf '%s' "$TOKEN_SECRET" | npx --yes wrangler@4 secret put TOKEN_SECRET
+
+      - name: Add the email settings (only the ones you set)
+        working-directory: ${{ env.SERVER_DIR }}
+        run: |
+          for name in BREVO_API_KEY RESEND_API_KEY MAIL_FROM; do
+            if [ -n "${!name}" ]; then printf '%s' "${!name}" | npx --yes wrangler@4 secret put "$name"; fi
+          done
 
       - name: Check the server answers
         run: |
