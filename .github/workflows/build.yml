@@ -8,12 +8,28 @@ on:
       - betgram-app.zip
       - .github/workflows/build.yml
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
+      - name: Prepare the signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Add the secrets KEYSTORE_BASE64 and KEYSTORE_PASSWORD under Settings > Secrets and variables > Actions, then re-run."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/betgram.p12"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/betgram.p12" >> "$GITHUB_ENV"
 
       - name: Unzip the app
         run: |
@@ -40,7 +56,9 @@ jobs:
 
       - name: Build APK
         working-directory: ${{ env.APP_DIR }}
-        run: gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee ../build.log
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/src/build.log"
         shell: bash
 
       - name: Show errors in the run summary
@@ -60,3 +78,15 @@ jobs:
           name: Betgram-apk
           path: ${{ env.APP_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      # The app looks at the latest release to find updates.
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="$RUNNER_TEMP/betgram-$GITHUB_RUN_NUMBER.apk"
+          cp "$APP_DIR"/app/build/outputs/apk/debug/*.apk "$APK"
+          TAG="build-$GITHUB_RUN_NUMBER"
+          gh release create "$TAG" "$APK" --title "Betgram build $GITHUB_RUN_NUMBER" --notes "Built from $GITHUB_SHA" --latest \
+            || gh release upload "$TAG" "$APK" --clobber
