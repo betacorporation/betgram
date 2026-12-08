@@ -5,7 +5,7 @@ on:
   push:
     branches: [main, master]
     paths:
-      - betgram-app.zip
+      - "betgram*app*.zip"   # betgram-app.zip, betgram_app.zip, betgram-app(1).zip ... any of these starts a build
       - .github/workflows/build.yml
 
 permissions:
@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # needed to tell which zip was uploaded last
 
       - name: Prepare the signing key
         shell: bash
@@ -31,9 +33,28 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/betgram.p12"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/betgram.p12" >> "$GITHUB_ENV"
 
+      - name: Find the app zip
+        shell: bash
+        run: |
+          # Any file in the main folder like betgram-app.zip or betgram_app.zip. If there are several, the one uploaded last wins.
+          shopt -s nullglob
+          best=""; bestts=-1
+          for f in betgram*app*.zip; do
+            ts=$(git log -1 --format=%ct -- "$f" 2>/dev/null); ts=${ts:-0}
+            echo "Found $f (last changed at $ts)"
+            if [ "$ts" -gt "$bestts" ]; then best="$f"; bestts=$ts; fi
+          done
+          if [ -z "$best" ]; then
+            echo "::error::No app zip found. Put a file named betgram-app.zip (or betgram_app.zip) in the main folder of the repository, next to the .github folder."
+            ls -la
+            exit 1
+          fi
+          echo "Using the app zip: $best"
+          echo "APP_ZIP=$best" >> "$GITHUB_ENV"
+
       - name: Unzip the app
         run: |
-          unzip -q betgram-app.zip -d src
+          unzip -q "$APP_ZIP" -d src
           APP_DIR=$(dirname "$(find src -name settings.gradle | head -1)")
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
           echo "Project folder: $APP_DIR"
